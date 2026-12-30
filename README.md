@@ -57,6 +57,18 @@ flowchart LR
 These are small or simulated data sets. They guided the design and are not
 production results.
 
+## Benchmark
+
+| Test | Result |
+|---|---|
+| Added latency, one request at a time | 2 ms median, 3 to 4 ms p95 |
+| Added latency, 20 requests at once | 8 ms median, 20 to 65 ms p95 |
+| Primary provider starts failing during 1,000 requests | 1,000 of 1,000 succeeded through the fallback |
+
+Three runs per latency test on one Mac, with a fake provider, a real Redis and the
+semantic cache off. This is a local benchmark, not production latency. Run it with
+`python -m benchmarks.gateway` (needs Redis, takes about a minute).
+
 ## Quick start with Docker
 
 ```bash
