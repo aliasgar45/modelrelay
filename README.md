@@ -5,8 +5,9 @@ ModelRelay picks a provider, translates the model name, and fails over when a
 provider is down. It is a learning project, built in stages
 (see [PROJECT_BRIEF.md](PROJECT_BRIEF.md)).
 
-**Done:** passthrough proxy, provider fallback, circuit breakers.
-**Next:** rate limiting.
+**Done:** passthrough proxy, provider fallback, circuit breakers, gateway API
+keys, per-client rate limiting.
+**Next:** async event logging.
 
 ```
 client -> POST /v1/chat/completions -> ModelRelay -> Groq
@@ -15,14 +16,24 @@ client -> POST /v1/chat/completions -> ModelRelay -> Groq
 
 ## Setup
 
-Requires Python 3.11+.
+Requires Python 3.11+ and Docker (for Redis).
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements-dev.txt
-cp .env.example .env   # then add at least one API key
+cp .env.example .env
+docker run -d --name modelrelay-redis -p 127.0.0.1:6379:6379 redis:7-alpine
 ```
+
+In `.env`, add at least one provider key and replace the example key in
+`GATEWAY_API_KEYS`. Generate one with:
+
+```bash
+python3 -c "import secrets; print('mr-' + secrets.token_urlsafe(32))"
+```
+
+After a reboot, restart Redis with `docker start modelrelay-redis`.
 
 ## Run
 
@@ -32,6 +43,7 @@ uvicorn app.main:create_app --factory --reload
 
 ```bash
 curl -i http://localhost:8000/v1/chat/completions \
+  -H 'Authorization: Bearer YOUR_GATEWAY_KEY' \
   -H 'Content-Type: application/json' \
   -d '{"model": "fast", "messages": [{"role": "user", "content": "Say hi"}]}'
 ```
@@ -45,6 +57,9 @@ Use the aliases `fast` or `smart` as the model name.
 |---|---|
 | Timeout, connection error, 401, 403, 429 or 5xx from a provider | Try the next provider |
 | Any other provider response, including other 4xx | Returned to the caller |
+| Missing or unknown gateway key | 401 `invalid_api_key` |
+| Client's token bucket is empty | 429 `rate_limit_exceeded` with `Retry-After` |
+| Redis unavailable | Requests are allowed without a limit, and a warning is logged |
 | Model alias not configured on any provider | 404 `model_not_found` |
 | Every provider failed or was skipped | 503 with a reason per provider |
 | `"stream": true` | 400, not supported yet |
@@ -52,9 +67,13 @@ Use the aliases `fast` or `smart` as the model name.
 After `CB_FAILURE_THRESHOLD` consecutive failures a provider is skipped for
 `CB_COOLDOWN_SECONDS`, then one trial request decides whether it is healthy.
 
+Each client can burst `RATE_LIMIT_CAPACITY` requests, then continues at
+`RATE_LIMIT_REFILL_PER_MINUTE`. Limits are shared by every gateway process.
+
 ## Limitations
 
-- No authentication: do not expose it publicly, callers would spend your API keys.
+- Limits count requests, not LLM tokens, so one huge prompt costs the same as a small one.
+- Gateway keys are stored in plain text in `.env`.
 - Circuit breaker state is in memory, so each worker process has its own.
 
 ## Test
@@ -63,8 +82,10 @@ After `CB_FAILURE_THRESHOLD` consecutive failures a provider is skipped for
 pytest
 ```
 
-Providers are mocked, so tests need no API keys or network.
+Providers are mocked, so tests need no API keys. Rate limiter tests also run
+against local Redis (database 15), and skip that part if it is not running.
 
 ## Learn
 
-[Stages 1 and 2: concepts and interview questions](docs/learning/stages-1-2.md)
+- [Stages 1 and 2: proxy, fallback, circuit breaker](docs/learning/stages-1-2.md)
+- [Stage 3: rate limiting and API keys](docs/learning/stage-3.md)

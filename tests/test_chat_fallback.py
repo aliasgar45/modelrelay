@@ -12,9 +12,8 @@ import respx
 from pydantic import ValidationError
 
 from app.circuit_breaker import BreakerState
-from app.main import create_app
 from app.providers import build_providers, join_url
-from tests.conftest import FakeClock, make_test_settings
+from tests.conftest import AUTH_HEADERS, FakeClock, make_test_app, make_test_settings
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
@@ -68,7 +67,7 @@ def test_settings_warns_when_only_one_provider_key_configured(caplog) -> None:
 
 async def test_primary_success_maps_model_and_sets_header() -> None:
     settings = make_test_settings()
-    app = create_app(custom_settings=settings)
+    app = make_test_app(custom_settings=settings)
 
     with respx.mock(assert_all_called=False) as mock:
         mock.route(host="testserver").pass_through()
@@ -83,6 +82,7 @@ async def test_primary_success_maps_model_and_sets_header() -> None:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://testserver",
+                headers=AUTH_HEADERS,
             ) as client:
                 resp = await client.post("/v1/chat/completions", json=SAMPLE_REQUEST)
 
@@ -97,7 +97,7 @@ async def test_primary_success_maps_model_and_sets_header() -> None:
 
 async def test_provider_order_is_configurable() -> None:
     settings = make_test_settings(PROVIDERS="gemini,groq")
-    app = create_app(custom_settings=settings)
+    app = make_test_app(custom_settings=settings)
 
     with respx.mock(assert_all_called=False) as mock:
         mock.route(host="testserver").pass_through()
@@ -112,6 +112,7 @@ async def test_provider_order_is_configurable() -> None:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://testserver",
+                headers=AUTH_HEADERS,
             ) as client:
                 resp = await client.post("/v1/chat/completions", json=SAMPLE_REQUEST)
 
@@ -137,7 +138,7 @@ async def test_provider_order_is_configurable() -> None:
 )
 async def test_failover_triggers_on_expected_errors(groq_effect) -> None:
     settings = make_test_settings()
-    app = create_app(custom_settings=settings)
+    app = make_test_app(custom_settings=settings)
 
     with respx.mock(assert_all_called=False) as mock:
         mock.route(host="testserver").pass_through()
@@ -154,6 +155,7 @@ async def test_failover_triggers_on_expected_errors(groq_effect) -> None:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://testserver",
+                headers=AUTH_HEADERS,
             ) as client:
                 resp = await client.post("/v1/chat/completions", json=SAMPLE_REQUEST)
 
@@ -169,7 +171,7 @@ async def test_failover_triggers_on_expected_errors(groq_effect) -> None:
 @pytest.mark.parametrize("status_code", [400, 404, 422])
 async def test_no_failover_on_caller_4xx(status_code: int) -> None:
     settings = make_test_settings()
-    app = create_app(custom_settings=settings)
+    app = make_test_app(custom_settings=settings)
     error_body = {"error": {"message": "bad request from caller"}}
 
     with respx.mock(assert_all_called=False) as mock:
@@ -183,6 +185,7 @@ async def test_no_failover_on_caller_4xx(status_code: int) -> None:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://testserver",
+                headers=AUTH_HEADERS,
             ) as client:
                 resp = await client.post("/v1/chat/completions", json=SAMPLE_REQUEST)
 
@@ -200,7 +203,7 @@ async def test_unmapped_model_skips_provider_without_calling_it() -> None:
         GROQ_MODEL_MAP={"fast": "openai/gpt-oss-20b"},
         GEMINI_MODEL_MAP={"fast": "gemini-3.8-flash", "gemini-only": "gemini-3.8-flash"},
     )
-    app = create_app(custom_settings=settings)
+    app = make_test_app(custom_settings=settings)
 
     with respx.mock(assert_all_called=False) as mock:
         mock.route(host="testserver").pass_through()
@@ -215,6 +218,7 @@ async def test_unmapped_model_skips_provider_without_calling_it() -> None:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://testserver",
+                headers=AUTH_HEADERS,
             ) as client:
                 resp = await client.post(
                     "/v1/chat/completions",
@@ -237,7 +241,7 @@ async def test_unmapped_model_skips_provider_without_calling_it() -> None:
 
 
 async def test_tool_and_image_messages_are_forwarded_unchanged() -> None:
-    app = create_app(custom_settings=make_test_settings())
+    app = make_test_app(custom_settings=make_test_settings())
     messages = [
         {
             "role": "user",
@@ -270,6 +274,7 @@ async def test_tool_and_image_messages_are_forwarded_unchanged() -> None:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://testserver",
+                headers=AUTH_HEADERS,
             ) as client:
                 resp = await client.post(
                     "/v1/chat/completions", json={"model": "fast", "messages": messages}
@@ -291,7 +296,7 @@ def test_importing_main_does_not_build_an_app() -> None:
 
 async def test_all_providers_fail_returns_503_with_details() -> None:
     settings = make_test_settings()
-    app = create_app(custom_settings=settings)
+    app = make_test_app(custom_settings=settings)
 
     with respx.mock(assert_all_called=False) as mock:
         mock.route(host="testserver").pass_through()
@@ -304,6 +309,7 @@ async def test_all_providers_fail_returns_503_with_details() -> None:
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://testserver",
+                headers=AUTH_HEADERS,
             ) as client:
                 resp = await client.post("/v1/chat/completions", json=SAMPLE_REQUEST)
 
@@ -321,7 +327,7 @@ async def test_all_providers_fail_returns_503_with_details() -> None:
 
 async def test_circuit_breaker_skips_open_provider_and_recovers(fake_clock: FakeClock) -> None:
     settings = make_test_settings(CB_FAILURE_THRESHOLD=2, CB_COOLDOWN_SECONDS=15.0)
-    app = create_app(custom_settings=settings, clock=fake_clock)
+    app = make_test_app(custom_settings=settings, clock=fake_clock)
 
     with respx.mock(assert_all_called=False) as mock:
         mock.route(host="testserver").pass_through()
@@ -340,6 +346,7 @@ async def test_circuit_breaker_skips_open_provider_and_recovers(fake_clock: Fake
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://testserver",
+                headers=AUTH_HEADERS,
             ) as client:
                 # 2 failures open Groq's breaker (both served by Gemini fallback).
                 r1 = await client.post("/v1/chat/completions", json=SAMPLE_REQUEST)
@@ -366,7 +373,7 @@ async def test_circuit_breaker_skips_open_provider_and_recovers(fake_clock: Fake
 
 async def test_half_open_concurrency_allows_only_one_trial(fake_clock: FakeClock) -> None:
     settings = make_test_settings(CB_FAILURE_THRESHOLD=1, CB_COOLDOWN_SECONDS=10.0)
-    app = create_app(custom_settings=settings, clock=fake_clock)
+    app = make_test_app(custom_settings=settings, clock=fake_clock)
 
     trial_started = asyncio.Event()
     release_trial = asyncio.Event()
@@ -393,6 +400,7 @@ async def test_half_open_concurrency_allows_only_one_trial(fake_clock: FakeClock
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app),
                 base_url="http://testserver",
+                headers=AUTH_HEADERS,
             ) as client:
                 # Trip Groq open.
                 trip_resp = await client.post("/v1/chat/completions", json=SAMPLE_REQUEST)

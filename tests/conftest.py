@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import time
+
+import fakeredis
 import pytest
+from fastapi import FastAPI
 
 from app.config import Settings
+from app.main import create_app
+
+AUTH_HEADERS = {"Authorization": "Bearer test-gateway-key"}
 
 
 class FakeClock:
@@ -28,6 +35,7 @@ def fake_clock() -> FakeClock:
 def make_test_settings(**overrides) -> Settings:
     """Create isolated Settings without reading the workspace .env file."""
     defaults = {
+        "GATEWAY_API_KEYS": {"test-gateway-key": "test-app", "other-key": "other-app"},
         "PROVIDERS": "groq,gemini",
         "GROQ_API_KEY": "test-groq-key",
         "GROQ_BASE_URL": "https://api.groq.com/openai/v1",
@@ -47,3 +55,12 @@ def make_test_settings(**overrides) -> Settings:
     }
     defaults.update(overrides)
     return Settings(_env_file=None, **defaults)
+
+
+def make_test_app(custom_settings: Settings | None = None, clock=time.monotonic) -> FastAPI:
+    """Build an app with its own in-memory Redis, so tests never share buckets."""
+    return create_app(
+        custom_settings=custom_settings or make_test_settings(),
+        clock=clock,
+        redis_client=fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer()),
+    )

@@ -20,6 +20,10 @@ SUPPORTED_PROVIDERS = {"groq", "gemini"}
 class Settings(BaseSettings):
     """App-wide settings. Validated at startup."""
 
+    # Gateway key -> client name. Two keys may share a name (and so a rate
+    # limit), which lets a client rotate keys without downtime.
+    GATEWAY_API_KEYS: Dict[str, str] = Field(default_factory=dict)
+
     PROVIDERS: str = "groq,gemini"
 
     # Groq
@@ -47,7 +51,17 @@ class Settings(BaseSettings):
     CB_FAILURE_THRESHOLD: int = Field(default=3, ge=1)
     CB_COOLDOWN_SECONDS: float = Field(default=30.0, gt=0)
 
-    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
+    # Rate limiting (token bucket, per client)
+    REDIS_URL: str = "redis://localhost:6379/0"
+    RATE_LIMIT_CAPACITY: int = Field(default=10, ge=1)
+    RATE_LIMIT_REFILL_PER_MINUTE: float = Field(default=30.0, gt=0)
+
+    model_config = {
+        "env_file": ".env",
+        "env_file_encoding": "utf-8",
+        # Validation errors would otherwise print API keys to the logs.
+        "hide_input_in_errors": True,
+    }
 
     @field_validator("PROVIDERS")
     @classmethod
@@ -62,6 +76,16 @@ class Settings(BaseSettings):
                 f"Supported: {sorted(SUPPORTED_PROVIDERS)}"
             )
         return ",".join(names)
+
+    @model_validator(mode="after")
+    def validate_gateway_keys(self) -> "Settings":
+        keys = self.GATEWAY_API_KEYS
+        if not keys or any(not k.strip() or not name.strip() for k, name in keys.items()):
+            raise ValueError(
+                "GATEWAY_API_KEYS must be a JSON object with at least one non-empty "
+                'key and client name, e.g. {"your-secret-key":"my-app"}.'
+            )
+        return self
 
     @model_validator(mode="after")
     def validate_provider_keys(self) -> "Settings":

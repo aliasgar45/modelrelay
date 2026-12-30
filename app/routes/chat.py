@@ -9,12 +9,14 @@ and fails over on transport errors, 401/403, 429, and 5xx responses.
 from __future__ import annotations
 
 import httpx
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
 from app.circuit_breaker import CircuitBreaker
+from app.dependencies import enforce_rate_limit
 from app.models import ChatRequest
 from app.providers import ProviderConfig
+from app.rate_limiter import RateLimitDecision
 
 router = APIRouter()
 
@@ -22,7 +24,18 @@ FAILOVER_STATUS_CODES = {401, 403, 429}
 
 
 @router.post("/v1/chat/completions")
-async def chat_completions(body: ChatRequest, request: Request):
+async def chat_completions(
+    body: ChatRequest,
+    request: Request,
+    rate_limit: RateLimitDecision = Depends(enforce_rate_limit),
+):
+    response = await relay(body, request)
+    response.headers.update(rate_limit.headers)
+    return response
+
+
+async def relay(body: ChatRequest, request: Request) -> Response:
+    """Send the request to the first healthy provider that supports the model."""
     if body.stream:
         return JSONResponse(
             status_code=400,

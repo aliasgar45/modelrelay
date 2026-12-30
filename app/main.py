@@ -1,8 +1,8 @@
 """
 FastAPI application entry-point.
 
-Creates one shared httpx.AsyncClient, ordered provider configs, and per-provider
-circuit breakers in the lifespan context manager, storing them on app.state.
+Creates one shared httpx.AsyncClient, ordered provider configs, per-provider
+circuit breakers, and the Redis rate limiter in the lifespan context manager, storing them on app.state.
 """
 
 from __future__ import annotations
@@ -13,16 +13,22 @@ from typing import Callable
 
 import httpx
 from fastapi import FastAPI
+from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 
 from app.circuit_breaker import CircuitBreaker
 from app.config import Settings, get_settings
+from app.errors import GatewayError, gateway_error_handler
 from app.providers import build_providers
+from app.rate_limiter import RateLimiter
 from app.routes.chat import router as chat_router
 
 
 def create_app(
     custom_settings: Settings | None = None,
     clock: Callable[[], float] = time.monotonic,
+    redis_client: Redis | None = None,
 ) -> FastAPI:
     """
     Build a configured FastAPI app instance.
@@ -51,11 +57,27 @@ def create_app(
             )
             for p in providers
         }
+        # Short timeouts and no retries: a slow Redis must not slow every request.
+        redis = redis_client or Redis.from_url(
+            resolved_settings.REDIS_URL,
+            socket_connect_timeout=0.25,
+            socket_timeout=0.25,
+            retry=Retry(NoBackoff(), 0),
+        )
+        app.state.gateway_keys = resolved_settings.GATEWAY_API_KEYS
+        app.state.rate_limiter = RateLimiter(
+            redis,
+            capacity=resolved_settings.RATE_LIMIT_CAPACITY,
+            refill_per_minute=resolved_settings.RATE_LIMIT_REFILL_PER_MINUTE,
+        )
         yield
         await app.state.http_client.aclose()
+        if redis_client is None:
+            await redis.aclose()
 
-    application = FastAPI(title="ModelRelay", version="0.2.0", lifespan=lifespan)
+    application = FastAPI(title="ModelRelay", version="0.3.0", lifespan=lifespan)
     application.include_router(chat_router)
+    application.add_exception_handler(GatewayError, gateway_error_handler)
 
     @application.get("/health")
     async def health():
