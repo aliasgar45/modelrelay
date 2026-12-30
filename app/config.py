@@ -4,21 +4,94 @@ Configuration loaded from environment / .env file.
 pydantic-settings reads .env automatically — no python-dotenv needed.
 """
 
+from __future__ import annotations
+
+import logging
+from typing import Dict
+
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings
-from pydantic import Field
+
+logger = logging.getLogger(__name__)
+
+SUPPORTED_PROVIDERS = {"groq", "gemini"}
 
 
 class Settings(BaseSettings):
-    """App-wide settings.  Validated once at import time."""
+    """App-wide settings. Validated at startup."""
 
-    GROQ_API_KEY: str = Field(min_length=1, description="Groq API key (required)")
-    GROQ_BASE_URL: str = "https://api.groq.com/openai"
-    UPSTREAM_TIMEOUT_SECONDS: float = 30.0
+    PROVIDERS: str = "groq,gemini"
+
+    # Groq
+    GROQ_API_KEY: str = ""
+    GROQ_BASE_URL: str = "https://api.groq.com/openai/v1"
+    GROQ_MODEL_MAP: Dict[str, str] = Field(
+        default_factory=lambda: {
+            "fast": "openai/gpt-oss-20b",
+            "smart": "openai/gpt-oss-120b",
+        }
+    )
+
+    # Gemini (OpenAI-compatible endpoint)
+    GEMINI_API_KEY: str = ""
+    GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    GEMINI_MODEL_MAP: Dict[str, str] = Field(
+        default_factory=lambda: {
+            "fast": "gemini-3.8-flash",
+            "smart": "gemini-3.8-flash",
+        }
+    )
+
+    # Timeouts & Circuit Breaker
+    UPSTREAM_TIMEOUT_SECONDS: float = Field(default=30.0, gt=0)
+    CB_FAILURE_THRESHOLD: int = Field(default=3, ge=1)
+    CB_COOLDOWN_SECONDS: float = Field(default=30.0, gt=0)
 
     model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}
 
+    @field_validator("PROVIDERS")
+    @classmethod
+    def validate_providers(cls, value: str) -> str:
+        names = [p.strip().lower() for p in value.split(",") if p.strip()]
+        if not names:
+            raise ValueError("PROVIDERS must list at least one provider name.")
+        unknown = [p for p in names if p not in SUPPORTED_PROVIDERS]
+        if unknown:
+            raise ValueError(
+                f"Unsupported provider(s) in PROVIDERS: {unknown}. "
+                f"Supported: {sorted(SUPPORTED_PROVIDERS)}"
+            )
+        return ",".join(names)
 
-# Singleton — import this everywhere.
-# If GROQ_API_KEY is missing or empty the app crashes immediately with a
-# clear validation error instead of starting a broken proxy.
-settings = Settings()
+    @model_validator(mode="after")
+    def validate_provider_keys(self) -> "Settings":
+        configured = self.provider_order
+        key_by_provider = {
+            "groq": self.GROQ_API_KEY.strip(),
+            "gemini": self.GEMINI_API_KEY.strip(),
+        }
+        active = [name for name in configured if key_by_provider.get(name)]
+
+        if not active:
+            raise ValueError(
+                "At least one configured provider must have a non-empty API key "
+                f"(checked {configured})."
+            )
+
+        if len(active) == 1:
+            missing = [name for name in configured if name not in active]
+            logger.warning(
+                "Only one provider has an API key (%s); fallback provider(s) %s will be disabled.",
+                active[0],
+                missing,
+            )
+
+        return self
+
+    @property
+    def provider_order(self) -> list[str]:
+        return [p.strip().lower() for p in self.PROVIDERS.split(",") if p.strip()]
+
+
+def get_settings() -> Settings:
+    return Settings()

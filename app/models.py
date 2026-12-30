@@ -7,14 +7,20 @@ is passed through to the upstream provider untouched (extra = "allow").
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel
 
 
 class ChatMessage(BaseModel):
     role: str
-    content: str
+    # str: plain text. list: content parts (text + images).
+    # None: assistant messages that only contain tool_calls.
+    content: str | list[dict[str, Any]] | None = None
+
+    # Keeps tool_calls, tool_call_id, name, etc. Pydantic drops unknown
+    # fields silently by default, which would break tool calling.
+    model_config = {"extra": "allow"}
 
 
 class ChatRequest(BaseModel):
