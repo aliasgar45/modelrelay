@@ -24,6 +24,7 @@ from app.event_log import EventLog, EventLogMiddleware
 from app.providers import build_providers
 from app.rate_limiter import RateLimiter
 from app.routes.chat import router as chat_router
+from app.routes.dashboard import router as dashboard_router
 
 
 if TYPE_CHECKING:
@@ -92,6 +93,7 @@ def create_app(
             socket_timeout=0.25,
             retry=Retry(NoBackoff(), 0),
         )
+        app.state.admin_key = resolved_settings.ADMIN_API_KEY.strip()
         app.state.gateway_keys = resolved_settings.GATEWAY_API_KEYS
         app.state.rate_limiter = RateLimiter(
             redis,
@@ -115,8 +117,10 @@ def create_app(
         if redis_client is None:
             await redis.aclose()
 
-    application = FastAPI(title="ModelRelay", version="0.5.0", lifespan=lifespan)
+    application = FastAPI(title="ModelRelay", version="0.6.0", lifespan=lifespan)
     application.include_router(chat_router)
+    if resolved_settings.ADMIN_API_KEY.strip():
+        application.include_router(dashboard_router)
     application.add_middleware(EventLogMiddleware)
     application.add_exception_handler(GatewayError, gateway_error_handler)
 

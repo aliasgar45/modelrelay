@@ -6,8 +6,9 @@ provider is down. It is a learning project, built in stages
 (see [PROJECT_BRIEF.md](PROJECT_BRIEF.md)).
 
 **Done:** passthrough proxy, provider fallback, circuit breakers, gateway API
-keys, per-client rate limiting, async event logging, semantic cache.
-**Next:** tracing and a dashboard.
+keys, per-client rate limiting, async event logging, semantic cache,
+tracing and a dashboard.
+**Next:** anomaly detection.
 
 ```
 client -> POST /v1/chat/completions -> ModelRelay -> Groq
@@ -88,6 +89,17 @@ locally. Responses include `X-ModelRelay-Cache`: `hit`, `miss` or `bypass`. Send
 meaning. Keep it off for personal, time-sensitive or high-risk questions. Measure
 the cutoff with `python -m evals.semantic_cache_eval`.
 
+## Dashboard
+
+Set `ADMIN_API_KEY` in `.env` (different from every gateway key), restart, and open
+<http://localhost:8000/dashboard>. It shows traffic, errors, p50/p95/p99 latency,
+tokens per client, provider failures and a timeline for each recent request.
+Without that key the dashboard is off.
+
+Latency covers successful requests only, because rejected ones finish almost
+instantly and would hide slowness. The 7-day view gets slow with a few hundred
+thousand requests.
+
 ## Event log
 
 Every chat request is recorded in `data/events.db` (SQLite): client, model,
@@ -118,3 +130,4 @@ against local Redis (database 15), and skip that part if it is not running.
 - [Stage 3: rate limiting and API keys](docs/learning/stage-3.md)
 - [Stage 4: async event logging](docs/learning/stage-4.md)
 - [Stage 5: semantic cache](docs/learning/stage-5.md)
+- [Stage 6: tracing and dashboard](docs/learning/stage-6.md)

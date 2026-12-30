@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     # limit), which lets a client rotate keys without downtime.
     GATEWAY_API_KEYS: Dict[str, str] = Field(default_factory=dict)
 
+    # Opens /dashboard, which shows every client's usage. Empty: dashboard off.
+    ADMIN_API_KEY: str = ""
+
     PROVIDERS: str = "groq,gemini"
 
     # Groq
@@ -101,6 +104,8 @@ class Settings(BaseSettings):
                 "GATEWAY_API_KEYS must be a JSON object with at least one non-empty "
                 'key and client name, e.g. {"your-secret-key":"my-app"}.'
             )
+        if self.ADMIN_API_KEY in keys:
+            raise ValueError("ADMIN_API_KEY must be different from every gateway key.")
         return self
 
     @model_validator(mode="after")

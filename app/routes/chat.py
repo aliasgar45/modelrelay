@@ -76,12 +76,14 @@ async def relay(body: ChatRequest, request: Request) -> Response:
     # Both directives skip the cache entirely, for reading and for saving.
     cache_control = request.headers.get("Cache-Control", "").lower()
     if "no-cache" not in cache_control and "no-store" not in cache_control:
-        query = await cache.prepare(event.client, base_payload)
+        with event.span("cache lookup") as span:
+            query = await cache.prepare(event.client, base_payload)
+            hit = cache.lookup(query) if query is not None else None
+            if query is not None:
+                event.cache = "hit" if hit is not None else "miss"
+            span.detail = event.cache
 
-    if query is not None:
-        hit = cache.lookup(query)
         if hit is not None:
-            event.cache = "hit"
             return Response(
                 content=hit.body,
                 media_type="application/json",
@@ -90,7 +92,6 @@ async def relay(body: ChatRequest, request: Request) -> Response:
                     "X-ModelRelay-Cache-Similarity": f"{hit.similarity:.3f}",
                 },
             )
-        event.cache = "miss"
 
     response = await call_providers(body, request, base_payload)
     if query is not None and response.status_code == 200:
@@ -116,11 +117,13 @@ async def call_providers(
         mapped_model = provider.resolve_model(body.model)
         if mapped_model is None:
             attempts.append({"provider": provider.name, "reason": "unmapped_model"})
+            event.skip(f"provider:{provider.name}", "unmapped_model")
             continue
 
         breaker = breakers[provider.name]
         if not breaker.allow_request():
             attempts.append({"provider": provider.name, "reason": "breaker_open"})
+            event.skip(f"provider:{provider.name}", "breaker_open")
             continue
 
         payload = {**base_payload, "model": mapped_model}
@@ -129,54 +132,48 @@ async def call_providers(
             "Content-Type": "application/json",
         }
 
-        outcome_recorded = False
+        reason = None  # why to try the next provider, if we should
         try:
-            upstream = await client.post(
-                provider.chat_completions_url,
-                json=payload,
-                headers=headers,
-            )
-
-            if upstream.status_code in FAILOVER_STATUS_CODES or upstream.status_code >= 500:
-                breaker.record_failure()
-                outcome_recorded = True
-                attempts.append(
-                    {"provider": provider.name, "reason": f"upstream_{upstream.status_code}"}
+            with event.span(f"provider:{provider.name}") as span:
+                upstream = await client.post(
+                    provider.chat_completions_url,
+                    json=payload,
+                    headers=headers,
                 )
-                continue
-
-            # 2xx / 3xx / caller-error 4xx (except 401/403/429): provider is healthy.
-            breaker.record_success()
-            outcome_recorded = True
-            event.provider = provider.name
-            try:
-                event.set_usage(upstream.json())
-            except ValueError:
-                pass  # not JSON: still return it, just without token counts
-            return Response(
-                content=upstream.content,
-                status_code=upstream.status_code,
-                media_type="application/json",
-                headers={"X-ModelRelay-Provider": provider.name},
-            )
+            span.detail = str(upstream.status_code)
+            if upstream.status_code in FAILOVER_STATUS_CODES or upstream.status_code >= 500:
+                reason = f"upstream_{upstream.status_code}"
         except httpx.TimeoutException:
-            breaker.record_failure()
-            outcome_recorded = True
-            attempts.append({"provider": provider.name, "reason": "timeout"})
-            continue
+            reason = "timeout"
         except httpx.ConnectError:
-            breaker.record_failure()
-            outcome_recorded = True
-            attempts.append({"provider": provider.name, "reason": "connect_error"})
-            continue
+            reason = "connect_error"
         except httpx.RequestError:
+            reason = "request_error"
+        except BaseException:
+            # Cancelled, or a bug on our side: that says nothing about the
+            # provider's health, so only give back the half-open trial slot.
+            breaker.release_trial()
+            raise
+
+        if reason is not None:
             breaker.record_failure()
-            outcome_recorded = True
-            attempts.append({"provider": provider.name, "reason": "request_error"})
+            attempts.append({"provider": provider.name, "reason": reason})
+            span.status, span.detail = "error", reason
             continue
-        finally:
-            if not outcome_recorded:
-                breaker.release_trial()
+
+        # 2xx / 3xx / caller-error 4xx (except 401/403/429): provider is healthy.
+        breaker.record_success()
+        event.provider = provider.name
+        try:
+            event.set_usage(upstream.json())
+        except ValueError:
+            pass  # not JSON: still return it, just without token counts
+        return Response(
+            content=upstream.content,
+            status_code=upstream.status_code,
+            media_type="application/json",
+            headers={"X-ModelRelay-Provider": provider.name},
+        )
 
     return JSONResponse(
         status_code=503,

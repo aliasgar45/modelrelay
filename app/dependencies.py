@@ -33,7 +33,12 @@ async def enforce_rate_limit(
     request: Request, client: str = Depends(require_client)
 ) -> RateLimitDecision:
     """Charge the client one token, or raise a 429 if its bucket is empty."""
-    decision = await request.app.state.rate_limiter.check(client)
+    with request.state.event.span("rate limit") as span:
+        decision = await request.app.state.rate_limiter.check(client)
+        if decision.remaining is None:
+            span.status, span.detail = "error", "redis_unavailable"
+        else:
+            span.detail = "allowed" if decision.allowed else "rejected"
     if not decision.allowed:
         raise GatewayError(
             status_code=429,

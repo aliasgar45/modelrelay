@@ -1,5 +1,5 @@
 """
-Asynchronous request log: requests put events in a bounded in-memory queue and
+Asynchronous request log and tracing: requests put events in a bounded in-memory queue and
 one background worker saves them to SQLite in batches.
 
 Saving is best effort by design. Logging must never slow down or fail a user's
@@ -14,10 +14,11 @@ import logging
 import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from starlette.datastructures import MutableHeaders
 
@@ -42,6 +43,16 @@ CREATE TABLE IF NOT EXISTS request_events (
     cache TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_request_events_created_at ON request_events (created_at);
+CREATE TABLE IF NOT EXISTS request_spans (
+    request_id TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    start_ms REAL NOT NULL,
+    duration_ms REAL NOT NULL,
+    status TEXT NOT NULL,
+    detail TEXT,
+    PRIMARY KEY (request_id, position)
+) WITHOUT ROWID;  -- stores a request's spans together, so reading a trace is quick
 """
 
 INSERT = """
@@ -50,6 +61,23 @@ INSERT INTO request_events (
     prompt_tokens, completion_tokens, total_tokens, failed_attempts, cache
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
+
+INSERT_SPAN = """
+INSERT INTO request_spans (
+    request_id, position, name, start_ms, duration_ms, status, detail
+) VALUES (?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+@dataclass
+class Span:
+    """One timed step of a request."""
+
+    name: str
+    start_ms: float  # measured from the start of the request
+    duration_ms: float = 0.0
+    status: str = "ok"  # ok, error or skipped
+    detail: str | None = None
 
 
 @dataclass
@@ -72,6 +100,28 @@ class RequestEvent:
     total_tokens: int | None = None
     failed_attempts: list[dict[str, str]] = field(default_factory=list)
     cache: str | None = None  # hit, miss, bypass, or None when the cache is off
+    spans: list[Span] = field(default_factory=list)
+    started: float = field(default_factory=time.perf_counter)
+
+    def elapsed_ms(self) -> float:
+        return round((time.perf_counter() - self.started) * 1000, 2)
+
+    @contextmanager
+    def span(self, name: str) -> Iterator[Span]:
+        """Time a step: `with event.span("cache") as span: ...`"""
+        span = Span(name, start_ms=self.elapsed_ms())
+        self.spans.append(span)
+        try:
+            yield span
+        except BaseException:  # includes cancellation
+            span.status = "error"
+            raise
+        finally:
+            span.duration_ms = round(self.elapsed_ms() - span.start_ms, 2)
+
+    def skip(self, name: str, reason: str) -> None:
+        """Record a step that was deliberately not run."""
+        self.spans.append(Span(name, self.elapsed_ms(), status="skipped", detail=reason))
 
     def set_usage(self, response_body: Any) -> None:
         """Copy token counts from an OpenAI-style response, if it has any."""
@@ -97,6 +147,12 @@ class RequestEvent:
             json.dumps(self.failed_attempts),
             self.cache,
         )
+
+    def span_rows(self) -> list[tuple]:
+        return [
+            (self.request_id, i, s.name, s.start_ms, s.duration_ms, s.status, s.detail)
+            for i, s in enumerate(self.spans)
+        ]
 
 
 class EventLog:
@@ -188,6 +244,9 @@ class EventLog:
     def _write(self, batch: list[RequestEvent]) -> None:
         with self._connection:  # one transaction per batch
             self._connection.executemany(INSERT, [event.as_row() for event in batch])
+            self._connection.executemany(
+                INSERT_SPAN, [row for event in batch for row in event.span_rows()]
+            )
 
     def _count_dropped(self, count: int, reason: str) -> None:
         before = self.dropped
@@ -218,7 +277,6 @@ class EventLogMiddleware:
         event = RequestEvent()
         # Routes and dependencies reach this as request.state.event.
         scope.setdefault("state", {})["event"] = event
-        started = time.perf_counter()
 
         async def send_with_request_id(message) -> None:
             if message["type"] == "http.response.start":
@@ -229,5 +287,5 @@ class EventLogMiddleware:
         try:
             await self.app(scope, receive, send_with_request_id)
         finally:
-            event.latency_ms = round((time.perf_counter() - started) * 1000, 2)
+            event.latency_ms = event.elapsed_ms()
             scope["app"].state.event_log.record(event)
