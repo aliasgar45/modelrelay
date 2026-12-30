@@ -191,7 +191,7 @@ class EventLog:
         self._worker = asyncio.create_task(self._run())
 
     def _add_missing_columns(self) -> None:
-        # Databases created in Stage 4 have no `cache` column.
+        # Databases created by older versions have no `cache` column.
         columns = [r[1] for r in self._connection.execute("PRAGMA table_info(request_events)")]
         if "cache" in columns:
             return

@@ -1,19 +1,61 @@
 # ModelRelay
 
-An OpenAI-compatible LLM gateway built with FastAPI. Apps call one endpoint;
-ModelRelay picks a provider, translates the model name, and fails over when a
-provider is down. It is a learning project, built in stages
-(see [PROJECT_BRIEF.md](PROJECT_BRIEF.md)).
+[![CI](https://github.com/aliasgar45/modelrelay/actions/workflows/ci.yml/badge.svg)](https://github.com/aliasgar45/modelrelay/actions/workflows/ci.yml)
 
-**Done:** passthrough proxy, provider fallback, circuit breakers, gateway API
-keys, per-client rate limiting, async event logging, semantic cache,
-tracing and a dashboard, anomaly detection,
-Docker and CI.
+A self-hosted, OpenAI-compatible gateway for LLM providers. Apps call one
+endpoint. ModelRelay handles provider failover, rate limits, caching, tracing and
+alerts, so the apps don't have to.
 
+**Stack:** Python, FastAPI, httpx, Redis (Lua), SQLite, sentence-transformers,
+FAISS, Docker, GitHub Actions
+
+## Features
+
+- **Failover:** tries Groq, then Gemini, with a circuit breaker per provider.
+- **Rate limiting:** a token bucket per client, atomic in Redis and shared by all
+  gateway processes.
+- **Semantic cache (optional):** answers repeated questions by meaning, using
+  local embeddings.
+- **Tracing and dashboard:** timed steps for every request, p50/p95/p99 latency,
+  errors and token use per client.
+- **Anomaly alerts:** compares current traffic with the last 24 hours, using
+  median and MAD.
+- **Operations:** graceful shutdown, health and readiness checks, and a non-root
+  container with a read-only filesystem.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    App --> Auth[API key] --> Limit[Rate limit] --> Cache[Semantic cache]
+    Cache -->|miss| Breaker[Circuit breakers]
+    Breaker --> Groq
+    Breaker -->|if Groq fails| Gemini
+    Limit <--> Redis[(Redis)]
+    App -.->|event per request| Queue[In-memory queue] --> DB[(SQLite)]
+    DB --> Dashboard
+    DB --> Alerts[Anomaly detection]
 ```
-client -> POST /v1/chat/completions -> ModelRelay -> Groq
-                                                 \-> Gemini (if Groq fails)
-```
+
+## Design decisions
+
+| Decision | Why | Cost |
+|---|---|---|
+| Allow requests when Redis is down | A broken limiter shouldn't stop the service | No limits during that time |
+| Log through a bounded queue | A slow disk never slows a request | Events can be lost, so they are not for billing |
+| Run the embedding model in its own process | A crash in native code can't take down the gateway | More memory, and a slower start |
+| Add rules on top of vector similarity | Embeddings score "London to Paris" and "Paris to London" as nearly identical | Some valid matches are missed |
+| Use median and MAD for alerts | Earlier outages don't hide new ones | Doesn't account for the time of day |
+
+## Evaluation
+
+| What | Result | Reproduce |
+|---|---|---|
+| Semantic cache, 24 holdout pairs | 9 of 12 matches found, 0 of 12 wrong hits | `python -m evals.semantic_cache_eval` |
+| Anomaly detection, simulated traffic | 89 of 96 injected problems caught, no false alarms in the holdout run | `python -m evals.anomaly_eval` |
+
+These are small or simulated data sets. They guided the design and are not
+production results.
 
 ## Quick start with Docker
 
@@ -137,7 +179,7 @@ never stored. The `X-Request-ID` response header matches the `request_id` column
 Events are saved in the background. If the queue is full or a write fails they
 are dropped with a warning, so do not use them for billing.
 
-## Running it for others
+## Deployment notes
 
 - Compose listens on this computer only. Put a proxy with HTTPS in front, and set
   `FORWARDED_ALLOW_IPS` to the proxy's address so callers' real addresses are used.
@@ -163,13 +205,3 @@ pytest
 
 Providers are mocked, so tests need no API keys. Rate limiter tests also run
 against local Redis (database 15), and skip that part if it is not running.
-
-## Learn
-
-- [Stages 1 and 2: proxy, fallback, circuit breaker](docs/learning/stages-1-2.md)
-- [Stage 3: rate limiting and API keys](docs/learning/stage-3.md)
-- [Stage 4: async event logging](docs/learning/stage-4.md)
-- [Stage 5: semantic cache](docs/learning/stage-5.md)
-- [Stage 6: tracing and dashboard](docs/learning/stage-6.md)
-- [Stage 7: anomaly detection](docs/learning/stage-7.md)
-- [Stage 8: Docker, deployment and a mock interview](docs/learning/stage-8.md)
