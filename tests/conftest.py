@@ -50,6 +50,7 @@ def make_test_settings(**overrides) -> Settings:
             "smart": "gemini-3.8-flash",
         },
         "UPSTREAM_TIMEOUT_SECONDS": 5.0,
+        "EVENT_DB_PATH": ":memory:",
         "CB_FAILURE_THRESHOLD": 3,
         "CB_COOLDOWN_SECONDS": 30.0,
     }

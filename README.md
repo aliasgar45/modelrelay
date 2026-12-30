@@ -6,8 +6,8 @@ provider is down. It is a learning project, built in stages
 (see [PROJECT_BRIEF.md](PROJECT_BRIEF.md)).
 
 **Done:** passthrough proxy, provider fallback, circuit breakers, gateway API
-keys, per-client rate limiting.
-**Next:** async event logging.
+keys, per-client rate limiting, async event logging.
+**Next:** semantic cache.
 
 ```
 client -> POST /v1/chat/completions -> ModelRelay -> Groq
@@ -70,6 +70,15 @@ After `CB_FAILURE_THRESHOLD` consecutive failures a provider is skipped for
 Each client can burst `RATE_LIMIT_CAPACITY` requests, then continues at
 `RATE_LIMIT_REFILL_PER_MINUTE`. Limits are shared by every gateway process.
 
+## Event log
+
+Every chat request is recorded in `data/events.db` (SQLite): client, model,
+provider, status, latency, tokens and failed attempts. Prompts and replies are
+never stored. The `X-Request-ID` response header matches the `request_id` column.
+
+Events are saved in the background. If the queue is full or a write fails they
+are dropped with a warning, so do not use them for billing.
+
 ## Limitations
 
 - Limits count requests, not LLM tokens, so one huge prompt costs the same as a small one.
@@ -89,3 +98,4 @@ against local Redis (database 15), and skip that part if it is not running.
 
 - [Stages 1 and 2: proxy, fallback, circuit breaker](docs/learning/stages-1-2.md)
 - [Stage 3: rate limiting and API keys](docs/learning/stage-3.md)
+- [Stage 4: async event logging](docs/learning/stage-4.md)

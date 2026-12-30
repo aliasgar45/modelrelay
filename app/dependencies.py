@@ -18,6 +18,7 @@ async def require_client(request: Request) -> str:
         for known_key, client in request.app.state.gateway_keys.items():
             # Constant-time compare: `==` can leak how many characters matched.
             if hmac.compare_digest(supplied, known_key.encode()):
+                request.state.event.client = client
                 return client
     raise GatewayError(
         status_code=401,

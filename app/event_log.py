@@ -1,0 +1,215 @@
+"""
+Asynchronous request log: requests put events in a bounded in-memory queue and
+one background worker saves them to SQLite in batches.
+
+Saving is best effort by design. Logging must never slow down or fail a user's
+request, so events are dropped (and counted) when the queue is full.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import sqlite3
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from starlette.datastructures import MutableHeaders
+
+logger = logging.getLogger(__name__)
+
+STARTUP_TIMEOUT_SECONDS = 5.0
+SHUTDOWN_TIMEOUT_SECONDS = 5.0
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS request_events (
+    request_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    client TEXT,
+    model TEXT,
+    provider TEXT,
+    status_code INTEGER NOT NULL,
+    latency_ms REAL NOT NULL,
+    prompt_tokens INTEGER,
+    completion_tokens INTEGER,
+    total_tokens INTEGER,
+    failed_attempts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_request_events_created_at ON request_events (created_at);
+"""
+
+INSERT = """
+INSERT INTO request_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+
+
+@dataclass
+class RequestEvent:
+    """
+    One chat request, filled in as it moves through the gateway.
+
+    Prompts and replies are deliberately not recorded: they may be private.
+    """
+
+    request_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    client: str | None = None  # None: rejected before the caller was identified
+    model: str | None = None
+    provider: str | None = None  # None: no provider answered
+    status_code: int = 500  # stays 500 if the app crashes before responding
+    latency_ms: float = 0.0
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    total_tokens: int | None = None
+    failed_attempts: list[dict[str, str]] = field(default_factory=list)
+
+    def set_usage(self, response_body: Any) -> None:
+        """Copy token counts from an OpenAI-style response, if it has any."""
+        usage = response_body.get("usage") if isinstance(response_body, dict) else None
+        if not isinstance(usage, dict):
+            return
+        for name in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            if isinstance(usage.get(name), int):
+                setattr(self, name, usage[name])
+
+    def as_row(self) -> tuple:
+        return (
+            self.request_id,
+            self.created_at,
+            self.client,
+            self.model,
+            self.provider,
+            self.status_code,
+            self.latency_ms,
+            self.prompt_tokens,
+            self.completion_tokens,
+            self.total_tokens,
+            json.dumps(self.failed_attempts),
+        )
+
+
+class EventLog:
+    def __init__(self, db_path: str, queue_size: int, batch_size: int) -> None:
+        self.db_path = db_path
+        self.batch_size = batch_size
+        self.dropped = 0
+        self._queue: asyncio.Queue[RequestEvent] = asyncio.Queue(maxsize=queue_size)
+        self._connection: sqlite3.Connection | None = None
+        self._worker: asyncio.Task | None = None
+
+    async def start(self) -> None:
+        """Open the database and start the worker. A bad path fails at startup."""
+        Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
+        # Batches run in a thread pool, but only one at a time, so sharing the
+        # connection between threads is safe.
+        self._connection = sqlite3.connect(self.db_path, check_same_thread=False)
+        # WAL lets a dashboard read while the worker writes.
+        await self._enable_wal()
+        self._connection.execute("PRAGMA synchronous=NORMAL")
+        self._connection.executescript(SCHEMA)
+        self._worker = asyncio.create_task(self._run())
+
+    async def _enable_wal(self) -> None:
+        # When several processes first open a new database together, this switch
+        # can fail at once with "database is locked": SQLite's usual busy timeout
+        # does not cover it. Once one process succeeds, the rest will too.
+        deadline = time.monotonic() + STARTUP_TIMEOUT_SECONDS
+        while True:
+            try:
+                self._connection.execute("PRAGMA journal_mode=WAL")
+                return
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc) or time.monotonic() >= deadline:
+                    raise
+                await asyncio.sleep(0.05)
+
+    def record(self, event: RequestEvent) -> None:
+        """Queue an event. Never waits: if the queue is full the event is dropped."""
+        try:
+            self._queue.put_nowait(event)
+        except asyncio.QueueFull:
+            self._count_dropped(1, "queue is full")
+
+    async def flush(self) -> None:
+        """Wait until every queued event has been handled."""
+        await self._queue.join()
+
+    async def close(self) -> None:
+        """Save what is queued, giving up after a timeout so shutdown can't hang."""
+        try:
+            await asyncio.wait_for(self.flush(), SHUTDOWN_TIMEOUT_SECONDS)
+        except TimeoutError:
+            logger.error("Event log did not finish in time; unsaved events are lost.")
+            self._worker.cancel()
+            return  # a write may still be using the connection
+        self._worker.cancel()
+        self._connection.close()
+
+    async def _run(self) -> None:
+        while True:
+            # Wait for one event, then take whatever else is already queued.
+            # Batches grow by themselves when traffic outpaces the disk.
+            batch = [await self._queue.get()]
+            while len(batch) < self.batch_size and not self._queue.empty():
+                batch.append(self._queue.get_nowait())
+            try:
+                # sqlite3 blocks, so run it off the event loop.
+                await asyncio.to_thread(self._write, batch)
+            except Exception as exc:
+                # Catch everything: a dead worker would silently stop all logging.
+                self._count_dropped(len(batch), f"write failed: {exc}")
+            finally:
+                for _ in batch:
+                    self._queue.task_done()
+
+    def _write(self, batch: list[RequestEvent]) -> None:
+        with self._connection:  # one transaction per batch
+            self._connection.executemany(INSERT, [event.as_row() for event in batch])
+
+    def _count_dropped(self, count: int, reason: str) -> None:
+        before = self.dropped
+        self.dropped += count
+        # Log the first drop and then once per 1000, not once per event.
+        if before == 0 or before // 1000 != self.dropped // 1000:
+            logger.warning("Dropped %d log events so far (%s)", self.dropped, reason)
+
+
+class EventLogMiddleware:
+    """
+    Records one event per chat request, including 401s, 422s and 429s that never
+    reach the route, and adds X-Request-ID to the response.
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "POST"
+            or scope["path"] != "/v1/chat/completions"
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        event = RequestEvent()
+        # Routes and dependencies reach this as request.state.event.
+        scope.setdefault("state", {})["event"] = event
+        started = time.perf_counter()
+
+        async def send_with_request_id(message) -> None:
+            if message["type"] == "http.response.start":
+                event.status_code = message["status"]
+                MutableHeaders(scope=message)["X-Request-ID"] = event.request_id
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_request_id)
+        finally:
+            event.latency_ms = round((time.perf_counter() - started) * 1000, 2)
+            scope["app"].state.event_log.record(event)

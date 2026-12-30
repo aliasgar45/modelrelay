@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     RATE_LIMIT_CAPACITY: int = Field(default=10, ge=1)
     RATE_LIMIT_REFILL_PER_MINUTE: float = Field(default=30.0, gt=0)
 
+    # Request event log (SQLite)
+    EVENT_DB_PATH: str = "data/events.db"
+    EVENT_QUEUE_SIZE: int = Field(default=10_000, ge=1)
+    EVENT_BATCH_SIZE: int = Field(default=100, ge=1)
+
     model_config = {
         "env_file": ".env",
         "env_file_encoding": "utf-8",

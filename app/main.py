@@ -2,7 +2,7 @@
 FastAPI application entry-point.
 
 Creates one shared httpx.AsyncClient, ordered provider configs, per-provider
-circuit breakers, and the Redis rate limiter in the lifespan context manager, storing them on app.state.
+circuit breakers, the Redis rate limiter, and the event log in the lifespan context manager, storing them on app.state.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from redis.backoff import NoBackoff
 from app.circuit_breaker import CircuitBreaker
 from app.config import Settings, get_settings
 from app.errors import GatewayError, gateway_error_handler
+from app.event_log import EventLog, EventLogMiddleware
 from app.providers import build_providers
 from app.rate_limiter import RateLimiter
 from app.routes.chat import router as chat_router
@@ -70,13 +71,21 @@ def create_app(
             capacity=resolved_settings.RATE_LIMIT_CAPACITY,
             refill_per_minute=resolved_settings.RATE_LIMIT_REFILL_PER_MINUTE,
         )
+        app.state.event_log = EventLog(
+            resolved_settings.EVENT_DB_PATH,
+            queue_size=resolved_settings.EVENT_QUEUE_SIZE,
+            batch_size=resolved_settings.EVENT_BATCH_SIZE,
+        )
+        await app.state.event_log.start()
         yield
+        await app.state.event_log.close()
         await app.state.http_client.aclose()
         if redis_client is None:
             await redis.aclose()
 
-    application = FastAPI(title="ModelRelay", version="0.3.0", lifespan=lifespan)
+    application = FastAPI(title="ModelRelay", version="0.4.0", lifespan=lifespan)
     application.include_router(chat_router)
+    application.add_middleware(EventLogMiddleware)
     application.add_exception_handler(GatewayError, gateway_error_handler)
 
     @application.get("/health")

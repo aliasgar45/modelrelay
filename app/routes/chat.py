@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from app.circuit_breaker import CircuitBreaker
 from app.dependencies import enforce_rate_limit
+from app.event_log import RequestEvent
 from app.models import ChatRequest
 from app.providers import ProviderConfig
 from app.rate_limiter import RateLimitDecision
@@ -36,6 +37,9 @@ async def chat_completions(
 
 async def relay(body: ChatRequest, request: Request) -> Response:
     """Send the request to the first healthy provider that supports the model."""
+    event: RequestEvent = request.state.event
+    event.model = body.model[:200]  # caller-controlled, so cap what we store
+
     if body.stream:
         return JSONResponse(
             status_code=400,
@@ -64,7 +68,7 @@ async def relay(body: ChatRequest, request: Request) -> Response:
             },
         )
 
-    attempts: list[dict[str, str]] = []
+    attempts = event.failed_attempts
 
     for provider in providers:
         # Check model mapping before touching the breaker so an unmapped model
@@ -104,6 +108,11 @@ async def relay(body: ChatRequest, request: Request) -> Response:
             # 2xx / 3xx / caller-error 4xx (except 401/403/429): provider is healthy.
             breaker.record_success()
             outcome_recorded = True
+            event.provider = provider.name
+            try:
+                event.set_usage(upstream.json())
+            except ValueError:
+                pass  # not JSON: still return it, just without token counts
             return Response(
                 content=upstream.content,
                 status_code=upstream.status_code,
