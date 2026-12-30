@@ -17,6 +17,7 @@ from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 
+from app.anomaly import AnomalyMonitor
 from app.circuit_breaker import CircuitBreaker
 from app.config import Settings, get_settings
 from app.errors import GatewayError, gateway_error_handler
@@ -109,7 +110,14 @@ def create_app(
             batch_size=resolved_settings.EVENT_BATCH_SIZE,
         )
         await app.state.event_log.start()
+        monitor = None
+        if resolved_settings.ANOMALY_DETECTION_ENABLED:
+            monitor = AnomalyMonitor(resolved_settings.EVENT_DB_PATH)
+            monitor.start()
+        app.state.anomaly_detection = monitor is not None
         yield
+        if monitor is not None:
+            await monitor.close()
         await app.state.event_log.close()
         if app.state.semantic_cache is not None:
             app.state.semantic_cache.close()
@@ -117,7 +125,7 @@ def create_app(
         if redis_client is None:
             await redis.aclose()
 
-    application = FastAPI(title="ModelRelay", version="0.6.0", lifespan=lifespan)
+    application = FastAPI(title="ModelRelay", version="0.7.0", lifespan=lifespan)
     application.include_router(chat_router)
     if resolved_settings.ADMIN_API_KEY.strip():
         application.include_router(dashboard_router)

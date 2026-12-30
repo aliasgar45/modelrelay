@@ -26,7 +26,7 @@ def _connect(db_path: str) -> sqlite3.Connection:
     return connection
 
 
-def _percentile(percent: int) -> str:
+def percentile(percent: int) -> str:
     """
     SQL for a nearest-rank percentile over rows numbered `rank` out of `n`.
 
@@ -66,7 +66,7 @@ def summary(db_path: str, range_name: str, now: float | None = None) -> dict[str
         totals.update(
             dict(
                 db.execute(
-                    f"""SELECT {_percentile(50)}, {_percentile(95)}, {_percentile(99)} FROM (
+                    f"""SELECT {percentile(50)}, {percentile(95)}, {percentile(99)} FROM (
                             SELECT latency_ms AS value, count(*) OVER () AS n,
                                    row_number() OVER (ORDER BY latency_ms) AS rank
                             FROM request_events WHERE created_at >= ? AND status_code < 400)""",
@@ -89,7 +89,7 @@ def summary(db_path: str, range_name: str, now: float | None = None) -> dict[str
             if row["start"] in series:
                 series[row["start"]].update(dict(row))
         for row in db.execute(
-            f"""SELECT start, {_percentile(50)}, {_percentile(95)} FROM (
+            f"""SELECT start, {percentile(50)}, {percentile(95)} FROM (
                     SELECT start, value, count(*) OVER (PARTITION BY start) AS n,
                            row_number() OVER (PARTITION BY start ORDER BY value) AS rank
                     FROM (SELECT {bucket} AS start, latency_ms AS value FROM request_events
@@ -113,7 +113,7 @@ def summary(db_path: str, range_name: str, now: float | None = None) -> dict[str
         # CROSS JOIN is a normal join here, but makes SQLite start from the recent
         # events instead of scanning every span ever logged.
         providers = db.execute(
-            f"""SELECT provider, max(n) AS attempts, sum(failed) AS failures, {_percentile(95)}
+            f"""SELECT provider, max(n) AS attempts, sum(failed) AS failures, {percentile(95)}
                 FROM (SELECT substr(s.name, 10) AS provider, s.duration_ms AS value,
                              s.status = 'error' AS failed,
                              count(*) OVER (PARTITION BY s.name) AS n,
@@ -140,6 +140,13 @@ def summary(db_path: str, range_name: str, now: float | None = None) -> dict[str
             (since, RECENT_LIMIT),
         ).fetchall()
 
+        alerts = db.execute(
+            """SELECT signal, subject, opened_at, closed_at, usual, peak FROM alerts
+               WHERE closed_at IS NULL OR closed_at >= ?
+               ORDER BY closed_at IS NOT NULL, opened_at DESC LIMIT 20""",
+            (first_bucket,),
+        ).fetchall()
+
     return {
         "range": range_name,
         "bucket_seconds": step,
@@ -149,6 +156,7 @@ def summary(db_path: str, range_name: str, now: float | None = None) -> dict[str
         "providers": [dict(r) for r in providers],
         "reasons": [dict(r) for r in reasons],
         "recent": [dict(r) for r in recent],
+        "alerts": [dict(r) for r in alerts],
     }
 
 

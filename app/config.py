@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     EVENT_QUEUE_SIZE: int = Field(default=10_000, ge=1)
     EVENT_BATCH_SIZE: int = Field(default=100, ge=1)
 
+    # Compares recent traffic with the last 24 hours and raises alerts.
+    ANOMALY_DETECTION_ENABLED: bool = True
+
     # Semantic cache. Off by default: similar questions can have different
     # answers, so turning it on is a deliberate choice.
     SEMANTIC_CACHE_ENABLED: bool = False

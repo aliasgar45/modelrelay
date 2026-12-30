@@ -59,7 +59,9 @@ async def page() -> HTMLResponse:
 
 @router.get("/api/summary", dependencies=[Depends(require_admin)])
 async def get_summary(request: Request, range: Literal["1h", "24h", "7d"] = "1h"):
-    return await asyncio.to_thread(metrics.summary, request.app.state.event_log.db_path, range)
+    result = await asyncio.to_thread(metrics.summary, request.app.state.event_log.db_path, range)
+    result["anomaly_detection"] = request.app.state.anomaly_detection
+    return result
 
 
 @router.get("/api/requests/{request_id}", dependencies=[Depends(require_admin)])

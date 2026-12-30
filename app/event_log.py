@@ -53,6 +53,18 @@ CREATE TABLE IF NOT EXISTS request_spans (
     detail TEXT,
     PRIMARY KEY (request_id, position)
 ) WITHOUT ROWID;  -- stores a request's spans together, so reading a trace is quick
+CREATE TABLE IF NOT EXISTS alerts (
+    id INTEGER PRIMARY KEY,
+    signal TEXT NOT NULL,
+    subject TEXT NOT NULL,  -- client name, or '' when it concerns the whole gateway
+    opened_at INTEGER NOT NULL,
+    last_abnormal_at INTEGER NOT NULL,
+    closed_at INTEGER,
+    usual REAL,
+    peak REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_alert
+    ON alerts (signal, subject) WHERE closed_at IS NULL;
 """
 
 INSERT = """

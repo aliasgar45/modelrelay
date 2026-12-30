@@ -51,6 +51,7 @@ def make_test_settings(**overrides) -> Settings:
         },
         "UPSTREAM_TIMEOUT_SECONDS": 5.0,
         "EVENT_DB_PATH": ":memory:",
+        "ANOMALY_DETECTION_ENABLED": False,  # tests call it directly
         "CB_FAILURE_THRESHOLD": 3,
         "CB_COOLDOWN_SECONDS": 30.0,
     }

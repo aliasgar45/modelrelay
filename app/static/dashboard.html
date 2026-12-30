@@ -62,6 +62,8 @@ td.wrap { white-space: normal; }
 details { margin-top: 10px; } summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
 details .scroll { max-height: 260px; overflow-y: auto; }
 .link { border: 0; padding: 0; background: none; text-decoration: underline; text-underline-offset: 3px; }
+.state { display: inline-flex; align-items: center; gap: 6px; }
+.state svg { width: 14px; height: 14px; }
 .empty { padding: 28px 0; text-align: center; color: var(--ink-2); }
 dialog { width: min(820px, calc(100vw - 32px)); color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 12px; padding: 20px; }
 dialog::backdrop { background: rgba(0,0,0,.45); }
@@ -93,6 +95,10 @@ form { display: grid; gap: 12px; max-width: 360px; }
     <div id="ranges" role="group" aria-label="Time range"></div>
     <span class="muted" id="updated" role="status"></span>
   </div>
+  <section class="card">
+    <h2>Alerts</h2>
+    <div class="scroll" id="alerts"></div>
+  </section>
   <div class="tiles" id="tiles"></div>
   <section class="card">
     <h2>Requests</h2>
@@ -218,6 +224,7 @@ function render() {
     ["Cache hit rate", share(t.cache_hits, t.cache_lookups)],
   ].map(([label, value]) => el("div", { className: "card tile" }, el("div", { className: "muted" }, label), el("div", { className: "value" }, value))));
 
+  renderAlerts();
   drawCharts();
 
   const busy = data.series.filter((b) => b.ok + b.rejected + b.failed);
@@ -257,6 +264,35 @@ function render() {
     { title: "Latency", num: true, get: (r) => ms(r.latency_ms) },
     { title: "Tokens", num: true, get: (r) => r.total_tokens == null ? "–" : count(r.total_tokens) },
   ], data.recent) : empty("No requests in this range. Send one and it will appear here."));
+}
+
+const SIGNALS = {
+  error_rate: ["Failed requests", (v) => share(v, 1)],
+  fallback_rate: ["Requests needing a fallback", (v) => share(v, 1)],
+  p95_latency_ms: ["p95 latency", ms],
+  client_tokens: ["Tokens in 5 minutes", count],
+};
+function renderAlerts() {
+  if (!data.alerts.length) {
+    $("alerts").replaceChildren(el("p", { className: "muted" }, data.anomaly_detection ? "Nothing unusual in this range." : "Anomaly detection is off."));
+    return;
+  }
+  const state = (a) => {
+    const icon = svg("svg", { viewBox: "0 0 14 14", "aria-hidden": true });
+    if (a.closed_at) icon.append(svg("circle", { cx: 7, cy: 7, r: 5, fill: "none", stroke: "currentColor", "stroke-width": 1.5 }));
+    else icon.append(svg("path", { class: "red", d: "M7 1L13.5 13H.5Z" }));
+    return el("span", { className: "state" }, icon, a.closed_at ? "Ended" : el("strong", {}, "Open"));
+  };
+  const format = (a, v) => (SIGNALS[a.signal]?.[1] ?? String)(v);
+  const when = (s) => new Date(s * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  $("alerts").replaceChildren(table([
+    { title: "State", get: state },
+    { title: "Unusually high", get: (a) => (SIGNALS[a.signal]?.[0] ?? a.signal) + (a.subject ? `, ${a.subject}` : "") },
+    { title: "Peak", num: true, get: (a) => format(a, a.peak) },
+    { title: "Usual", num: true, get: (a) => a.usual == null ? "not known yet" : format(a, a.usual) },
+    { title: "Started", get: (a) => when(a.opened_at) },
+    { title: "Ended", get: (a) => a.closed_at ? when(a.closed_at) : "–" },
+  ], data.alerts));
 }
 
 // --- charts ---

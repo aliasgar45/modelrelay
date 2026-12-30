@@ -7,8 +7,8 @@ provider is down. It is a learning project, built in stages
 
 **Done:** passthrough proxy, provider fallback, circuit breakers, gateway API
 keys, per-client rate limiting, async event logging, semantic cache,
-tracing and a dashboard.
-**Next:** anomaly detection.
+tracing and a dashboard, anomaly detection.
+**Next:** Docker and deployment.
 
 ```
 client -> POST /v1/chat/completions -> ModelRelay -> Groq
@@ -100,6 +100,17 @@ Latency covers successful requests only, because rejected ones finish almost
 instantly and would hide slowness. The 7-day view gets slow with a few hundred
 thousand requests.
 
+## Alerts
+
+Every minute the gateway compares the last 5 minutes with the previous 24 hours.
+It raises an alert when the error rate, fallback rate, p95 latency or one client's
+token use is unusually high. Alerts appear on the dashboard and in the server log
+(`ALERT opened` and `ALERT closed`). Nothing is sent anywhere else.
+
+It needs at least 20 requests in 5 minutes to judge rates and latency. Set
+`ANOMALY_DETECTION_ENABLED=false` to turn it off. Measure it on simulated traffic
+with `python -m evals.anomaly_eval`.
+
 ## Event log
 
 Every chat request is recorded in `data/events.db` (SQLite): client, model,
@@ -131,3 +142,4 @@ against local Redis (database 15), and skip that part if it is not running.
 - [Stage 4: async event logging](docs/learning/stage-4.md)
 - [Stage 5: semantic cache](docs/learning/stage-5.md)
 - [Stage 6: tracing and dashboard](docs/learning/stage-6.md)
+- [Stage 7: anomaly detection](docs/learning/stage-7.md)
