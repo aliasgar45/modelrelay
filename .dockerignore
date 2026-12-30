@@ -1,0 +1,7 @@
+# Allow only what the image needs. Listing what to *exclude* would let a new
+# secret file slip in.
+*
+!app
+!requirements.txt
+!requirements-cache.txt
+**/__pycache__

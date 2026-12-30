@@ -1,0 +1,48 @@
+# docker compose up --build
+#
+# With the semantic cache:
+#   BUILD_TARGET=with-cache SEMANTIC_CACHE_ENABLED=true docker compose up --build
+
+services:
+  gateway:
+    build:
+      context: .
+      target: ${BUILD_TARGET:-gateway}
+    image: modelrelay:${BUILD_TARGET:-gateway}
+    env_file: .env
+    environment:
+      # These replace the values in .env, which are for running without Docker.
+      REDIS_URL: redis://redis:6379/0
+      EVENT_DB_PATH: /srv/data/events.db
+      SEMANTIC_CACHE_ENABLED: ${SEMANTIC_CACHE_ENABLED:-false}
+    ports:
+      # This computer only. To go public, put an HTTPS proxy in front.
+      - "127.0.0.1:${PORT:-8000}:8000"
+    volumes:
+      - data:/srv/data
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    # Longer than uvicorn's 35 seconds, so Docker doesn't cut off requests.
+    stop_grace_period: 45s
+    # The app needs no special rights and writes only to its data volume.
+    read_only: true
+    tmpfs: /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  redis:
+    image: redis:7-alpine
+    # No `ports`: only the gateway can reach it. Nothing is saved to disk,
+    # because losing rate-limit counters on a restart does no harm.
+    command: redis-server --save "" --appendonly no --maxmemory 64mb --maxmemory-policy volatile-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 2s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  data:

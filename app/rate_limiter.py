@@ -75,16 +75,26 @@ class RateLimitDecision:
 
 
 class RateLimiter:
-    def __init__(self, redis: Redis, capacity: int, refill_per_minute: float) -> None:
+    def __init__(
+        self, redis: Redis, capacity: int, refill_per_minute: float, prefix: str = "ratelimit"
+    ) -> None:
+        self._redis = redis
+        self._prefix = prefix
         self.capacity = capacity
         self.refill_per_second = refill_per_minute / 60
         self._script = redis.register_script(TOKEN_BUCKET_LUA)
+
+    async def is_available(self) -> bool:
+        try:
+            return bool(await self._redis.ping())
+        except RedisError:
+            return False
 
     async def check(self, client: str) -> RateLimitDecision:
         """Take one token from the client's bucket if one is available."""
         try:
             allowed, remaining, retry_after = await self._script(
-                keys=[f"ratelimit:{client}"],
+                keys=[f"{self._prefix}:{client}"],
                 args=[self.capacity, self.refill_per_second],
             )
         except RedisError as exc:

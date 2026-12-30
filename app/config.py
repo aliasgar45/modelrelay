@@ -64,6 +64,10 @@ class Settings(BaseSettings):
     EVENT_DB_PATH: str = "data/events.db"
     EVENT_QUEUE_SIZE: int = Field(default=10_000, ge=1)
     EVENT_BATCH_SIZE: int = Field(default=100, ge=1)
+    EVENT_RETENTION_DAYS: int = Field(default=30, ge=1)
+
+    # Large enough for a few images in one request.
+    MAX_BODY_BYTES: int = Field(default=10_000_000, ge=1)
 
     # Compares recent traffic with the last 24 hours and raises alerts.
     ANOMALY_DETECTION_ENABLED: bool = True
@@ -107,6 +111,10 @@ class Settings(BaseSettings):
                 "GATEWAY_API_KEYS must be a JSON object with at least one non-empty "
                 'key and client name, e.g. {"your-secret-key":"my-app"}.'
             )
+        if "replace-me" in keys:
+            raise ValueError("Replace the example key in GATEWAY_API_KEYS: it is public.")
+        if 0 < len(self.ADMIN_API_KEY.strip()) < 16:
+            raise ValueError("ADMIN_API_KEY must have at least 16 characters.")
         if self.ADMIN_API_KEY in keys:
             raise ValueError("ADMIN_API_KEY must be different from every gateway key.")
         return self

@@ -19,7 +19,7 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 CHAT = "/v1/chat/completions"
 BODY = {"model": "fast", "messages": [{"role": "user", "content": "hi"}]}
-ADMIN = {"Authorization": "Bearer admin-key"}
+ADMIN = {"Authorization": "Bearer test-admin-key-123"}
 NOW = 1_800_000_000
 
 
@@ -30,7 +30,7 @@ def db_path(tmp_path):
 
 @asynccontextmanager
 async def running(db_path, **settings):
-    options = {"EVENT_DB_PATH": db_path, "ADMIN_API_KEY": "admin-key", **settings}
+    options = {"EVENT_DB_PATH": db_path, "ADMIN_API_KEY": "test-admin-key-123", **settings}
     app = make_test_app(make_test_settings(**options))
     with respx.mock(assert_all_called=False) as mock:
         async with app.router.lifespan_context(app):
@@ -178,7 +178,7 @@ async def test_empty_database(db_path) -> None:
 
 
 @pytest.mark.parametrize("path", ["/dashboard/api/summary", "/dashboard/api/requests/x"])
-@pytest.mark.parametrize("headers", [{}, AUTH_HEADERS, {"Authorization": "Bearer "}, {"Authorization": "admin-key"}])
+@pytest.mark.parametrize("headers", [{}, AUTH_HEADERS, {"Authorization": "Bearer "}, {"Authorization": "test-admin-key-123"}])
 async def test_data_needs_the_admin_key(db_path, path, headers) -> None:
     async with running(db_path) as (client, _, _app):
         assert (await client.get(path, headers=headers)).status_code == 401
@@ -190,7 +190,7 @@ async def test_page_has_no_secrets_and_a_strict_policy(db_path) -> None:
     policy = first.headers["Content-Security-Policy"]
     nonce = policy.split("script-src 'nonce-")[1].split("'")[0]
     assert f'<script nonce="{nonce}">' in first.text
-    assert "__NONCE__" not in first.text and "admin-key" not in first.text.replace("modelrelay-admin-key", "")
+    assert "__NONCE__" not in first.text and "test-admin-key-123" not in first.text
     assert "innerHTML" not in first.text
     assert policy != second.headers["Content-Security-Policy"]
 

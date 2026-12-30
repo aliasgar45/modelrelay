@@ -14,7 +14,7 @@ import logging
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -113,6 +113,7 @@ class RequestEvent:
     failed_attempts: list[dict[str, str]] = field(default_factory=list)
     cache: str | None = None  # hit, miss, bypass, or None when the cache is off
     spans: list[Span] = field(default_factory=list)
+    discard: bool = False  # True: don't save this event
     started: float = field(default_factory=time.perf_counter)
 
     def elapsed_ms(self) -> float:
@@ -214,6 +215,10 @@ class EventLog:
                     raise
                 await asyncio.sleep(0.05)
 
+    @property
+    def is_running(self) -> bool:
+        return self._worker is not None and not self._worker.done()
+
     def record(self, event: RequestEvent) -> None:
         """Queue an event. Never waits: if the queue is full the event is dropped."""
         try:
@@ -268,6 +273,26 @@ class EventLog:
             logger.warning("Dropped %d log events so far (%s)", self.dropped, reason)
 
 
+def delete_old_events(db_path: str, days: int, now: float | None = None) -> None:
+    """Remove data older than `days`, so the disk can't slowly fill up."""
+    cutoff = int(time.time() if now is None else now) - days * 86_400
+    cutoff_iso = datetime.fromtimestamp(cutoff, timezone.utc).isoformat()
+    with closing(sqlite3.connect(db_path)) as db:
+        while True:
+            # Small steps, because SQLite blocks other writers during each one.
+            with db:
+                old = db.execute(
+                    "SELECT request_id FROM request_events WHERE created_at < ? LIMIT 1000",
+                    (cutoff_iso,),
+                ).fetchall()
+                db.executemany("DELETE FROM request_spans WHERE request_id = ?", old)
+                db.executemany("DELETE FROM request_events WHERE request_id = ?", old)
+            if not old:
+                break
+        with db:
+            db.execute("DELETE FROM alerts WHERE closed_at < ?", (cutoff,))
+
+
 class EventLogMiddleware:
     """
     Records one event per chat request, including 401s, 422s and 429s that never
@@ -300,4 +325,5 @@ class EventLogMiddleware:
             await self.app(scope, receive, send_with_request_id)
         finally:
             event.latency_ms = event.elapsed_ms()
-            scope["app"].state.event_log.record(event)
+            if not event.discard:
+                scope["app"].state.event_log.record(event)

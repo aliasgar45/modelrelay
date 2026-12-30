@@ -7,15 +7,32 @@ provider is down. It is a learning project, built in stages
 
 **Done:** passthrough proxy, provider fallback, circuit breakers, gateway API
 keys, per-client rate limiting, async event logging, semantic cache,
-tracing and a dashboard, anomaly detection.
-**Next:** Docker and deployment.
+tracing and a dashboard, anomaly detection,
+Docker and CI.
 
 ```
 client -> POST /v1/chat/completions -> ModelRelay -> Groq
                                                  \-> Gemini (if Groq fails)
 ```
 
-## Setup
+## Quick start with Docker
+
+```bash
+cp .env.example .env    # add a provider key and replace the example gateway key
+docker compose up --build
+```
+
+This starts the gateway on <http://localhost:8000> with its own Redis. The event
+log is kept in a Docker volume. To include the semantic cache (a much larger
+image):
+
+```bash
+BUILD_TARGET=with-cache SEMANTIC_CACHE_ENABLED=true docker compose up --build
+```
+
+`docker compose stop` lets requests in progress finish first.
+
+## Setup without Docker for the gateway
 
 Requires Python 3.11+ and Docker (for Redis).
 
@@ -120,10 +137,22 @@ never stored. The `X-Request-ID` response header matches the `request_id` column
 Events are saved in the background. If the queue is full or a write fails they
 are dropped with a warning, so do not use them for billing.
 
+## Running it for others
+
+- Compose listens on this computer only. Put a proxy with HTTPS in front, and set
+  `FORWARDED_ALLOW_IPS` to the proxy's address so callers' real addresses are used.
+- `GET /health` says the process is alive. `GET /ready` says it can take traffic.
+- After 20 wrong keys, an address gets one more try every 6 seconds. Valid keys
+  always work.
+- Bodies over `MAX_BODY_BYTES` (10 MB) get a 413. Events older than
+  `EVENT_RETENTION_DAYS` (30) are deleted.
+
 ## Limitations
 
 - Limits count requests, not LLM tokens, so one huge prompt costs the same as a small one.
 - Gateway keys are stored in plain text in `.env`.
+- There is no total time limit: two providers timing out can take 60 seconds.
+- No streaming.
 - Circuit breaker state is in memory, so each worker process has its own.
 
 ## Test
@@ -143,3 +172,4 @@ against local Redis (database 15), and skip that part if it is not running.
 - [Stage 5: semantic cache](docs/learning/stage-5.md)
 - [Stage 6: tracing and dashboard](docs/learning/stage-6.md)
 - [Stage 7: anomaly detection](docs/learning/stage-7.md)
+- [Stage 8: Docker, deployment and a mock interview](docs/learning/stage-8.md)

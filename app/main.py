@@ -8,20 +8,23 @@ circuit breakers, the Redis rate limiter, and the event log in the lifespan cont
 from __future__ import annotations
 
 import time
+from functools import partial
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Callable
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, Response
 from redis.asyncio import Redis
 from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 
-from app.anomaly import AnomalyMonitor
+from app import anomaly
+from app.body_limit import BodyLimitMiddleware
 from app.circuit_breaker import CircuitBreaker
 from app.config import Settings, get_settings
 from app.errors import GatewayError, gateway_error_handler
-from app.event_log import EventLog, EventLogMiddleware
+from app.event_log import EventLog, EventLogMiddleware, delete_old_events
+from app.periodic import PeriodicTask
 from app.providers import build_providers
 from app.rate_limiter import RateLimiter
 from app.routes.chat import router as chat_router
@@ -101,6 +104,9 @@ def create_app(
             capacity=resolved_settings.RATE_LIMIT_CAPACITY,
             refill_per_minute=resolved_settings.RATE_LIMIT_REFILL_PER_MINUTE,
         )
+        app.state.auth_failure_limiter = RateLimiter(
+            redis, capacity=20, refill_per_minute=10, prefix="authfail"
+        )
         app.state.semantic_cache = await build_semantic_cache(
             resolved_settings, embedder, clock
         )
@@ -110,14 +116,18 @@ def create_app(
             batch_size=resolved_settings.EVENT_BATCH_SIZE,
         )
         await app.state.event_log.start()
-        monitor = None
+        db_path = resolved_settings.EVENT_DB_PATH
+        retention = partial(delete_old_events, db_path, resolved_settings.EVENT_RETENTION_DAYS)
+        tasks = [PeriodicTask("Deleting old events", 3600, retention)]
+        app.state.anomaly_detection = resolved_settings.ANOMALY_DETECTION_ENABLED
         if resolved_settings.ANOMALY_DETECTION_ENABLED:
-            monitor = AnomalyMonitor(resolved_settings.EVENT_DB_PATH)
-            monitor.start()
-        app.state.anomaly_detection = monitor is not None
+            check = partial(anomaly.check, db_path)
+            tasks.append(PeriodicTask("Anomaly check", anomaly.CHECK_EVERY_SECONDS, check))
+        for task in tasks:
+            task.start()
         yield
-        if monitor is not None:
-            await monitor.close()
+        for task in tasks:
+            await task.close()
         await app.state.event_log.close()
         if app.state.semantic_cache is not None:
             app.state.semantic_cache.close()
@@ -125,15 +135,44 @@ def create_app(
         if redis_client is None:
             await redis.aclose()
 
-    application = FastAPI(title="ModelRelay", version="0.7.0", lifespan=lifespan)
+    application = FastAPI(
+        title="ModelRelay",
+        version="1.0.0",
+        lifespan=lifespan,
+        # The API docs pages would describe the admin API to anyone.
+        openapi_url=None,
+    )
     application.include_router(chat_router)
     if resolved_settings.ADMIN_API_KEY.strip():
         application.include_router(dashboard_router)
     application.add_middleware(EventLogMiddleware)
+    # Added last, so it runs first.
+    application.add_middleware(
+        BodyLimitMiddleware, max_bytes=resolved_settings.MAX_BODY_BYTES
+    )
     application.add_exception_handler(GatewayError, gateway_error_handler)
 
     @application.get("/health")
     async def health():
+        """Is the process alive? If not, restart it."""
         return {"status": "ok"}
+
+    @application.get("/ready")
+    async def ready(request: Request, response: Response):
+        """
+        Should this instance receive traffic?
+
+        Redis and provider problems are reported but don't fail the check. They
+        affect every instance alike, so failing would remove all of them at once
+        when requests could still be answered.
+        """
+        logging_events = request.app.state.event_log.is_running
+        redis_ok = await request.app.state.rate_limiter.is_available()
+        if not logging_events:
+            response.status_code = 503
+        return {
+            "status": "ready" if logging_events else "not_ready",
+            "redis": "ok" if redis_ok else "unavailable",
+        }
 
     return application

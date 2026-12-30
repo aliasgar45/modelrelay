@@ -31,6 +31,8 @@ async def redis(request):
             await client.ping()
         except RedisError:
             await client.aclose()
+            if os.environ.get("REQUIRE_REDIS"):  # set in CI, so a skip can't hide there
+                raise
             pytest.skip("Redis is not running")
     yield client
     await client.aclose()

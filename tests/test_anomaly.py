@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import sqlite3
 from datetime import datetime, timezone
 
 import pytest
 
 from app import anomaly, metrics
-from app.anomaly import SIGNALS, AnomalyMonitor, Window, check, judge
+from app.anomaly import SIGNALS, Window, check, judge
 from app.event_log import EventLog, RequestEvent
 
 NOW = 1_800_000_000
@@ -170,21 +169,3 @@ async def test_alerts_reach_the_dashboard(db_path) -> None:
     check(db_path, NOW)
     [alert] = metrics.summary(db_path, "1h", now=NOW)["alerts"]
     assert (alert["signal"], alert["peak"], alert["usual"]) == ("error_rate", 1.0, 0.0)
-
-
-async def test_monitor_survives_a_failed_check(monkeypatch, caplog) -> None:
-    calls = []
-
-    def flaky(path):
-        calls.append(path)
-        if len(calls) == 1:
-            raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(anomaly, "check", flaky)
-    monkeypatch.setattr(anomaly, "CHECK_EVERY_SECONDS", 0.01)
-    monitor = AnomalyMonitor("x.db")
-    monitor.start()
-    await asyncio.sleep(0.2)
-    await monitor.close()
-    assert len(calls) > 1
-    assert "Anomaly check failed" in caplog.text

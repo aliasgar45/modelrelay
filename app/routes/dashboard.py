@@ -6,7 +6,6 @@ admin key and sends it with every API request.
 from __future__ import annotations
 
 import asyncio
-import hmac
 import secrets
 from pathlib import Path
 from typing import Literal
@@ -15,23 +14,10 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
 from app import metrics
+from app.dependencies import require_admin
 from app.errors import GatewayError
 
 PAGE = (Path(__file__).parent.parent / "static" / "dashboard.html").read_text()
-
-
-async def require_admin(request: Request) -> None:
-    scheme, _, key = request.headers.get("Authorization", "").partition(" ")
-    if scheme.lower() != "bearer" or not hmac.compare_digest(
-        key.strip().encode(), request.app.state.admin_key.encode()
-    ):
-        raise GatewayError(
-            status_code=401,
-            message="Missing or invalid admin API key.",
-            error_type="invalid_request_error",
-            code="invalid_api_key",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
 
 
 router = APIRouter(prefix="/dashboard")

@@ -27,6 +27,13 @@ class FakeClock:
         self.now += seconds
 
 
+@pytest.fixture(autouse=True)
+def ignore_developer_environment(monkeypatch) -> None:
+    """Settings exported in the shell must not change what the tests do."""
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.fixture
 def fake_clock() -> FakeClock:
     return FakeClock()

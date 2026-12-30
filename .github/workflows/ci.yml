@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt --extra-index-url https://download.pytorch.org/whl/cpu
+      - run: pytest
+        env:
+          REQUIRE_REDIS: "1" # fail instead of skipping the real Redis tests
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start everything with fake keys
+        run: |
+          echo 'GROQ_API_KEY=fake' > .env
+          echo 'GATEWAY_API_KEYS={"ci-key":"ci"}' >> .env
+          docker compose up --build --wait --wait-timeout 90
+      - name: Gateway is ready and can reach Redis
+        run: curl -sf http://localhost:8000/ready | tee /dev/stderr | grep -q '"redis":"ok"'
+      - name: A request without a key is refused
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8000/v1/chat/completions \
+            -H 'Content-Type: application/json' -d '{"model":"fast","messages":[]}')
+          test "$code" = 401
+      - if: failure()
+        run: docker compose logs

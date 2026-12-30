@@ -8,7 +8,6 @@ opens or closes alerts.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import math
 import sqlite3
@@ -255,27 +254,3 @@ def _update_alert(
 
 def _iso(seconds: int) -> str:
     return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
-
-
-class AnomalyMonitor:
-    """Runs `check` in the background for as long as the gateway is up."""
-
-    def __init__(self, db_path: str) -> None:
-        self._db_path = db_path
-        self._task: asyncio.Task | None = None
-
-    def start(self) -> None:
-        self._task = asyncio.create_task(self._run())
-
-    async def close(self) -> None:
-        self._task.cancel()
-        await asyncio.gather(self._task, return_exceptions=True)
-
-    async def _run(self) -> None:
-        while True:
-            try:
-                await asyncio.to_thread(check, self._db_path)
-            except Exception:
-                # Keep going: a monitor that dies quietly is worse than none.
-                logger.exception("Anomaly check failed")
-            await asyncio.sleep(CHECK_EVERY_SECONDS)
