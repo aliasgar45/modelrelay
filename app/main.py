@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from contextlib import asynccontextmanager
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 import httpx
 from fastapi import FastAPI
@@ -26,10 +26,37 @@ from app.rate_limiter import RateLimiter
 from app.routes.chat import router as chat_router
 
 
+if TYPE_CHECKING:
+    from app.embedder import Embedder
+    from app.semantic_cache import SemanticCache
+
+
+async def build_semantic_cache(
+    settings: Settings, embedder: Embedder | None, clock: Callable[[], float]
+) -> SemanticCache | None:
+    if not settings.SEMANTIC_CACHE_ENABLED:
+        return None
+    # Imported here so the heavy libraries are optional when the cache is off.
+    from app.embedder import ProcessEmbedder
+    from app.semantic_cache import SemanticCache
+
+    if embedder is None:
+        embedder = ProcessEmbedder(settings.EMBEDDING_MODEL)
+        await embedder.start()
+    return SemanticCache(
+        embedder,
+        threshold=settings.SEMANTIC_CACHE_THRESHOLD,
+        ttl_seconds=settings.SEMANTIC_CACHE_TTL_SECONDS,
+        max_entries=settings.SEMANTIC_CACHE_MAX_ENTRIES,
+        clock=clock,
+    )
+
+
 def create_app(
     custom_settings: Settings | None = None,
     clock: Callable[[], float] = time.monotonic,
     redis_client: Redis | None = None,
+    embedder: Embedder | None = None,
 ) -> FastAPI:
     """
     Build a configured FastAPI app instance.
@@ -71,6 +98,9 @@ def create_app(
             capacity=resolved_settings.RATE_LIMIT_CAPACITY,
             refill_per_minute=resolved_settings.RATE_LIMIT_REFILL_PER_MINUTE,
         )
+        app.state.semantic_cache = await build_semantic_cache(
+            resolved_settings, embedder, clock
+        )
         app.state.event_log = EventLog(
             resolved_settings.EVENT_DB_PATH,
             queue_size=resolved_settings.EVENT_QUEUE_SIZE,
@@ -79,11 +109,13 @@ def create_app(
         await app.state.event_log.start()
         yield
         await app.state.event_log.close()
+        if app.state.semantic_cache is not None:
+            app.state.semantic_cache.close()
         await app.state.http_client.aclose()
         if redis_client is None:
             await redis.aclose()
 
-    application = FastAPI(title="ModelRelay", version="0.4.0", lifespan=lifespan)
+    application = FastAPI(title="ModelRelay", version="0.5.0", lifespan=lifespan)
     application.include_router(chat_router)
     application.add_middleware(EventLogMiddleware)
     application.add_exception_handler(GatewayError, gateway_error_handler)

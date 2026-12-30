@@ -8,6 +8,8 @@ and fails over on transport errors, 401/403, 429, and 5xx responses.
 
 from __future__ import annotations
 
+from typing import Any
+
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
@@ -36,7 +38,7 @@ async def chat_completions(
 
 
 async def relay(body: ChatRequest, request: Request) -> Response:
-    """Send the request to the first healthy provider that supports the model."""
+    """Answer from the semantic cache if possible, otherwise from a provider."""
     event: RequestEvent = request.state.event
     event.model = body.model[:200]  # caller-controlled, so cap what we store
 
@@ -49,10 +51,7 @@ async def relay(body: ChatRequest, request: Request) -> Response:
     # exclude_unset (not exclude_none) forwards exactly what the caller sent,
     # including explicit nulls such as `"content": null` on tool-call messages.
     base_payload = body.model_dump(exclude_unset=True)
-    client: httpx.AsyncClient = request.app.state.http_client
     providers: list[ProviderConfig] = request.app.state.providers
-    breakers: dict[str, CircuitBreaker] = request.app.state.breakers
-
     # A model no provider knows is the caller's mistake, not an outage. A 503
     # would make client SDKs retry a request that can never succeed.
     if all(provider.resolve_model(body.model) is None for provider in providers):
@@ -67,6 +66,47 @@ async def relay(body: ChatRequest, request: Request) -> Response:
                 }
             },
         )
+
+    cache = request.app.state.semantic_cache
+    if cache is None:
+        return await call_providers(body, request, base_payload)
+
+    event.cache = "bypass"
+    query = None
+    # Both directives skip the cache entirely, for reading and for saving.
+    cache_control = request.headers.get("Cache-Control", "").lower()
+    if "no-cache" not in cache_control and "no-store" not in cache_control:
+        query = await cache.prepare(event.client, base_payload)
+
+    if query is not None:
+        hit = cache.lookup(query)
+        if hit is not None:
+            event.cache = "hit"
+            return Response(
+                content=hit.body,
+                media_type="application/json",
+                headers={
+                    "X-ModelRelay-Cache": "hit",
+                    "X-ModelRelay-Cache-Similarity": f"{hit.similarity:.3f}",
+                },
+            )
+        event.cache = "miss"
+
+    response = await call_providers(body, request, base_payload)
+    if query is not None and response.status_code == 200:
+        cache.store(query, response.body)
+    response.headers["X-ModelRelay-Cache"] = event.cache
+    return response
+
+
+async def call_providers(
+    body: ChatRequest, request: Request, base_payload: dict[str, Any]
+) -> Response:
+    """Send the request to the first healthy provider that supports the model."""
+    event: RequestEvent = request.state.event
+    client: httpx.AsyncClient = request.app.state.http_client
+    providers: list[ProviderConfig] = request.app.state.providers
+    breakers: dict[str, CircuitBreaker] = request.app.state.breakers
 
     attempts = event.failed_attempts
 

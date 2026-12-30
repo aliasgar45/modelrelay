@@ -6,8 +6,8 @@ provider is down. It is a learning project, built in stages
 (see [PROJECT_BRIEF.md](PROJECT_BRIEF.md)).
 
 **Done:** passthrough proxy, provider fallback, circuit breakers, gateway API
-keys, per-client rate limiting, async event logging.
-**Next:** semantic cache.
+keys, per-client rate limiting, async event logging, semantic cache.
+**Next:** tracing and a dashboard.
 
 ```
 client -> POST /v1/chat/completions -> ModelRelay -> Groq
@@ -70,10 +70,28 @@ After `CB_FAILURE_THRESHOLD` consecutive failures a provider is skipped for
 Each client can burst `RATE_LIMIT_CAPACITY` requests, then continues at
 `RATE_LIMIT_REFILL_PER_MINUTE`. Limits are shared by every gateway process.
 
+## Semantic cache
+
+Off by default. It answers a question from memory when the same client recently
+asked one with the same meaning. To turn it on:
+
+```bash
+pip install -r requirements-cache.txt   # large: includes PyTorch
+# then set SEMANTIC_CACHE_ENABLED=true in .env
+```
+
+The first start downloads a small model from Hugging Face. Embedding then runs
+locally. Responses include `X-ModelRelay-Cache`: `hit`, `miss` or `bypass`. Send
+`Cache-Control: no-cache` to skip it for one request.
+
+**It can return a wrong answer** when two questions look alike but differ in
+meaning. Keep it off for personal, time-sensitive or high-risk questions. Measure
+the cutoff with `python -m evals.semantic_cache_eval`.
+
 ## Event log
 
 Every chat request is recorded in `data/events.db` (SQLite): client, model,
-provider, status, latency, tokens and failed attempts. Prompts and replies are
+provider, status, latency, tokens, failed attempts and cache result. Prompts and replies are
 never stored. The `X-Request-ID` response header matches the `request_id` column.
 
 Events are saved in the background. If the queue is full or a write fails they
@@ -99,3 +117,4 @@ against local Redis (database 15), and skip that part if it is not running.
 - [Stages 1 and 2: proxy, fallback, circuit breaker](docs/learning/stages-1-2.md)
 - [Stage 3: rate limiting and API keys](docs/learning/stage-3.md)
 - [Stage 4: async event logging](docs/learning/stage-4.md)
+- [Stage 5: semantic cache](docs/learning/stage-5.md)

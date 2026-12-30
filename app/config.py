@@ -15,6 +15,7 @@ from pydantic_settings import BaseSettings
 logger = logging.getLogger(__name__)
 
 SUPPORTED_PROVIDERS = {"groq", "gemini"}
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
 class Settings(BaseSettings):
@@ -60,6 +61,16 @@ class Settings(BaseSettings):
     EVENT_DB_PATH: str = "data/events.db"
     EVENT_QUEUE_SIZE: int = Field(default=10_000, ge=1)
     EVENT_BATCH_SIZE: int = Field(default=100, ge=1)
+
+    # Semantic cache. Off by default: similar questions can have different
+    # answers, so turning it on is a deliberate choice.
+    SEMANTIC_CACHE_ENABLED: bool = False
+    # Measured with `python -m evals.semantic_cache_eval`; re-measure if the
+    # embedding model changes, because scores differ between models.
+    SEMANTIC_CACHE_THRESHOLD: float = Field(default=0.94, gt=0, le=1)
+    SEMANTIC_CACHE_TTL_SECONDS: float = Field(default=3600.0, gt=0)
+    SEMANTIC_CACHE_MAX_ENTRIES: int = Field(default=1000, ge=1)
+    EMBEDDING_MODEL: str = DEFAULT_EMBEDDING_MODEL
 
     model_config = {
         "env_file": ".env",

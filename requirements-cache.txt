@@ -1,0 +1,4 @@
+# Only needed when SEMANTIC_CACHE_ENABLED=true (large: includes PyTorch)
+sentence-transformers==6.3.0
+faiss-cpu==1.16.1
+numpy==2.6.0

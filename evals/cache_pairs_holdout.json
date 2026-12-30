@@ -1,0 +1,30 @@
+{
+  "same": [
+    ["What is the tallest mountain in the world?", "What's the world's tallest mountain?"],
+    ["How do I install Docker on a Mac?", "How can I install Docker on Mac?"],
+    ["What does DNS stand for?", "What is DNS short for?"],
+    ["How do I merge two dictionaries in Python?", "What is the way to merge two Python dictionaries?"],
+    ["Who painted the Mona Lisa?", "Who was the painter of the Mona Lisa?"],
+    ["What is inflation?", "Can you explain inflation?"],
+    ["How long should I boil an egg?", "How long do I need to boil an egg?"],
+    ["What is a foreign key in SQL?", "Explain foreign keys in SQL"],
+    ["How do I cancel my order?", "How can I cancel my order?"],
+    ["How far is the Moon from Earth?", "What is the distance from the Earth to the Moon?"],
+    ["What are the symptoms of flu?", "What symptoms does the flu have?"],
+    ["How do I undo the last git commit?", "How can I undo my last commit in git?"]
+  ],
+  "different": [
+    ["How do I install Docker on a Mac?", "How do I uninstall Docker on a Mac?"],
+    ["What is the tallest mountain in Asia?", "What is the tallest mountain in Africa?"],
+    ["What is the minimum wage in California?", "What is the maximum wage in California?"],
+    ["How do I increase the font size?", "How do I decrease the font size?"],
+    ["Flights from London to Paris", "Flights from Paris to London"],
+    ["What is 7 times 8?", "What is 7 times 9?"],
+    ["Can I eat this if I am allergic to nuts?", "Can I eat this if I am not allergic to nuts?"],
+    ["How do I write a loop in C++?", "How do I write a loop in C#?"],
+    ["What happened on 4 July 1776?", "What happened on 14 July 1789?"],
+    ["Who is the current CEO of Apple?", "Who was the first CEO of Apple?"],
+    ["How do I export contacts from Gmail?", "How do I import contacts to Gmail?"],
+    ["Is this medicine safe for adults?", "Is this medicine safe for children?"]
+  ]
+}

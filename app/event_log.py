@@ -38,13 +38,17 @@ CREATE TABLE IF NOT EXISTS request_events (
     prompt_tokens INTEGER,
     completion_tokens INTEGER,
     total_tokens INTEGER,
-    failed_attempts TEXT NOT NULL
+    failed_attempts TEXT NOT NULL,
+    cache TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_request_events_created_at ON request_events (created_at);
 """
 
 INSERT = """
-INSERT INTO request_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO request_events (
+    request_id, created_at, client, model, provider, status_code, latency_ms,
+    prompt_tokens, completion_tokens, total_tokens, failed_attempts, cache
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 """
 
 
@@ -60,13 +64,14 @@ class RequestEvent:
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     client: str | None = None  # None: rejected before the caller was identified
     model: str | None = None
-    provider: str | None = None  # None: no provider answered
+    provider: str | None = None  # None: no provider answered (includes cache hits)
     status_code: int = 500  # stays 500 if the app crashes before responding
     latency_ms: float = 0.0
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
     total_tokens: int | None = None
     failed_attempts: list[dict[str, str]] = field(default_factory=list)
+    cache: str | None = None  # hit, miss, bypass, or None when the cache is off
 
     def set_usage(self, response_body: Any) -> None:
         """Copy token counts from an OpenAI-style response, if it has any."""
@@ -90,6 +95,7 @@ class RequestEvent:
             self.completion_tokens,
             self.total_tokens,
             json.dumps(self.failed_attempts),
+            self.cache,
         )
 
 
@@ -112,7 +118,19 @@ class EventLog:
         await self._enable_wal()
         self._connection.execute("PRAGMA synchronous=NORMAL")
         self._connection.executescript(SCHEMA)
+        self._add_missing_columns()
         self._worker = asyncio.create_task(self._run())
+
+    def _add_missing_columns(self) -> None:
+        # Databases created in Stage 4 have no `cache` column.
+        columns = [r[1] for r in self._connection.execute("PRAGMA table_info(request_events)")]
+        if "cache" in columns:
+            return
+        try:
+            self._connection.execute("ALTER TABLE request_events ADD COLUMN cache TEXT")
+        except sqlite3.OperationalError as exc:
+            if "duplicate column" not in str(exc):  # another process added it first
+                raise
 
     async def _enable_wal(self) -> None:
         # When several processes first open a new database together, this switch

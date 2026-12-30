@@ -58,10 +58,13 @@ def make_test_settings(**overrides) -> Settings:
     return Settings(_env_file=None, **defaults)
 
 
-def make_test_app(custom_settings: Settings | None = None, clock=time.monotonic) -> FastAPI:
+def make_test_app(
+    custom_settings: Settings | None = None, clock=time.monotonic, embedder=None
+) -> FastAPI:
     """Build an app with its own in-memory Redis, so tests never share buckets."""
     return create_app(
         custom_settings=custom_settings or make_test_settings(),
         clock=clock,
+        embedder=embedder,
         redis_client=fakeredis.FakeAsyncRedis(server=fakeredis.FakeServer()),
     )
